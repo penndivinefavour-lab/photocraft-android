@@ -51,6 +51,7 @@ use photocraft_doc::Document;
 use photocraft_engine::Session;
 use photocraft_ui_egui::{ExportSettings, PhotocraftApp, Services};
 
+mod control_server;
 mod file_picker;
 mod modifiers;
 
@@ -134,6 +135,21 @@ fn android_services() -> Services {
         // this when it is present and otherwise falls back to `export` + `write` *on the event
         // loop*, which is what produced the watchdog's "Force close" offer mid-save.
         save_file: Some(std::sync::Arc::new(save_file)),
+        automation_save: Some(std::sync::Arc::new(save_file)),
+        automation_read: Some(Box::new(|path: &str| {
+            let p = Path::new(path);
+            let name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(path)
+                .to_string();
+            std::fs::read(p)
+                .map(|bytes| (name, bytes))
+                .map_err(|e| format!("failed to read `{path}`: {e}"))
+        })),
+        automation_write: Some(Box::new(|path: &str, bytes: &[u8]| {
+            photocraft_format::atomic_write(Path::new(path), bytes).map_err(|e| e.to_string())
+        })),
         write: Some(Box::new(|path: &str, bytes: &[u8]| {
             photocraft_format::atomic_write(Path::new(path), bytes).map_err(|e| e.to_string())
         })),
@@ -279,6 +295,15 @@ pub fn android_main(app: winit::platform::android::activity::AndroidApp) {
             // ANR the tablet showed. With this on, `write_document` also uses `Services::save_file`
             // (worker thread) instead of `export` + `write` here — both halves are needed.
             app.background_jobs = true;
+            let (control_rx, control_ok) =
+                control_server::start(control_server::DEFAULT_PORT, cc.egui_ctx.clone());
+            app = app.with_control(control_rx);
+            if control_ok {
+                app.ui.status = format!(
+                    "AI Control Server ready on 127.0.0.1:{}",
+                    control_server::DEFAULT_PORT
+                );
+            }
             // Put the canvas on the GPU when the device gave us a wgpu device;
             // otherwise the engine's CPU compositor carries it.
             if let Some(rs) = cc.wgpu_render_state.clone() {
